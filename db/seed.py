@@ -101,6 +101,12 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "horizon_start_year":  _DEFAULT_HORIZON_YEAR,
     "horizon_start_month": 1,
     "horizon_months":      12,
+    # When True, forecast months use the latest completed month's actuals
+    # headcount per role as the baseline (instead of budget headcount).
+    # Hires/departures/promotions whose effective date falls on or before
+    # the latest actuals month are skipped to avoid double-counting --
+    # they're already absorbed into the actuals number.
+    "auto_carry_forward_actuals": False,
 }
 
 

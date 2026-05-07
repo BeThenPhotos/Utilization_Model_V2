@@ -238,6 +238,53 @@ def compute_demand_factor(
 
 
 # ---------------------------------------------------------------------------
+# Carry-forward of actuals into the forecast baseline
+# ---------------------------------------------------------------------------
+
+
+def compute_carry_forward_state(
+    actuals_hc: pd.DataFrame,
+    today: YearMonth | None = None,
+) -> tuple[YearMonth | None, dict[int, float]]:
+    """Used when the auto-carry-forward setting is enabled.
+
+    Finds the most recent completed month that has any actuals headcount
+    rows. Returns:
+        (latest_period, {role_id: headcount_at_latest_period})
+
+    For every role that has at least one actuals headcount row in a
+    completed month, the dict carries the value from the latest such
+    period. Roles with no actuals are absent from the dict (callers
+    should fall back to budget for them).
+
+    Returns (None, {}) if there is no actuals data at all.
+    """
+    today = today or current_year_month()
+    if actuals_hc is None or actuals_hc.empty:
+        return None, {}
+
+    completed = actuals_hc[actuals_hc.apply(
+        lambda r: is_completed_month(YearMonth(int(r["year"]), int(r["month"])), today),
+        axis=1,
+    )]
+    if completed.empty:
+        return None, {}
+
+    latest_y = int(completed["year"].max())
+    latest_m = int(completed[completed["year"] == latest_y]["month"].max())
+    latest_period = YearMonth(latest_y, latest_m)
+
+    # For every role, take its latest completed-month value (which may be
+    # earlier than latest_period if that role has stopped being reported).
+    per_role: dict[int, float] = {}
+    for rid, group in completed.groupby("role_id"):
+        last = group.sort_values(["year", "month"]).iloc[-1]
+        per_role[int(rid)] = float(last["headcount"])
+
+    return latest_period, per_role
+
+
+# ---------------------------------------------------------------------------
 # Effective headcount per (month, role)
 # ---------------------------------------------------------------------------
 
@@ -252,6 +299,8 @@ def effective_headcount_by_role(
     promotions: pd.DataFrame,
     overrides: Overrides | None = None,
     today: YearMonth | None = None,
+    carry_forward: bool = False,
+    carry_forward_state: tuple[YearMonth | None, dict[int, float]] | None = None,
 ) -> tuple[dict[int, float], dict[int, float], str]:
     """Resolve headcount per role for a given month.
 
@@ -259,12 +308,23 @@ def effective_headcount_by_role(
     source is one of {actual, budget, forecast}. Productive FTE differs from
     headcount only for FTE that is currently in its hire- or promotion-ramp
     window.
+
+    When ``carry_forward`` is True and ``carry_forward_state`` is provided,
+    forecast months use the latest-completed-month actuals headcount per
+    role as the baseline (instead of budget_headcount), and any persisted
+    hire/departure/promotion whose effective date falls on or before the
+    latest actuals month is skipped (it's already absorbed into actuals).
     """
     today = today or current_year_month()
     overrides = overrides or Overrides()
 
     # Look up the ramp curve once
     ramp_curve = repo.get_setting("ramp_curve", [0.40, 0.70, 0.90, 1.00])
+
+    latest_actuals_period: YearMonth | None = None
+    latest_actuals_per_role: dict[int, float] = {}
+    if carry_forward and carry_forward_state is not None:
+        latest_actuals_period, latest_actuals_per_role = carry_forward_state
 
     headcount: dict[int, float] = {}
     productive: dict[int, float] = {}
@@ -290,16 +350,40 @@ def effective_headcount_by_role(
         productive = dict(headcount)
         return headcount, productive, source
 
-    # --- Step 2: budget baseline (forecast months) ---
-    rows = budget_hc[(budget_hc["year"] == ym.year) & (budget_hc["month"] == ym.month)]
-    for _, r in rows.iterrows():
-        rid = int(r["role_id"])
-        headcount[rid] = headcount.get(rid, 0.0) + float(r["headcount"])
+    # --- Step 2: forecast baseline ---
+    # Either latest actuals (if carry-forward is on and we have actuals),
+    # or budget for this month (default behaviour).
+    if carry_forward and latest_actuals_per_role:
+        # Use the latest completed-month actuals as baseline for every role
+        # that has actuals; fall back to this month's budget for roles that
+        # have no actuals (e.g. roles omitted from the timesheet export).
+        for rid, hc in latest_actuals_per_role.items():
+            headcount[rid] = headcount.get(rid, 0.0) + hc
+        rows = budget_hc[(budget_hc["year"] == ym.year)
+                         & (budget_hc["month"] == ym.month)]
+        for _, r in rows.iterrows():
+            rid = int(r["role_id"])
+            if rid not in latest_actuals_per_role:
+                headcount[rid] = headcount.get(rid, 0.0) + float(r["headcount"])
+    else:
+        rows = budget_hc[(budget_hc["year"] == ym.year)
+                         & (budget_hc["month"] == ym.month)]
+        for _, r in rows.iterrows():
+            rid = int(r["role_id"])
+            headcount[rid] = headcount.get(rid, 0.0) + float(r["headcount"])
 
     # --- Step 3: apply persisted hires / departures / promotions ---
     excluded_hires = overrides.excluded_hire_ids or set()
     excluded_deps = overrides.excluded_departure_ids or set()
     excluded_promos = overrides.excluded_promotion_ids or set()
+
+    # When carry-forward is on, skip events that started on or before the
+    # latest actuals month -- they're already counted in the carried-forward
+    # baseline and re-applying them would double-count.
+    def _absorbed_by_actuals(start: YearMonth) -> bool:
+        return (carry_forward
+                and latest_actuals_period is not None
+                and start <= latest_actuals_period)
 
     ramping_per_role: dict[int, list[tuple[float, int]]] = {}  # role_id -> [(fte, months_since), ...]
 
@@ -307,33 +391,43 @@ def effective_headcount_by_role(
         for _, h in hires.iterrows():
             if int(h["hire_id"]) in excluded_hires:
                 continue
-            if _hire_active(h, ym):
-                rid = int(h["role_id"])
-                fte = float(h["fte"])
-                headcount[rid] = headcount.get(rid, 0.0) + fte
-                start = YearMonth(int(h["start_year"]), int(h["start_month"]))
-                ramping_per_role.setdefault(rid, []).append((fte, _months_since(start, ym)))
+            if not _hire_active(h, ym):
+                continue
+            start = YearMonth(int(h["start_year"]), int(h["start_month"]))
+            if _absorbed_by_actuals(start):
+                continue
+            rid = int(h["role_id"])
+            fte = float(h["fte"])
+            headcount[rid] = headcount.get(rid, 0.0) + fte
+            ramping_per_role.setdefault(rid, []).append((fte, _months_since(start, ym)))
 
     if not departures.empty:
         for _, d in departures.iterrows():
             if int(d["departure_id"]) in excluded_deps:
                 continue
-            if _departure_active(d, ym):
-                rid = int(d["role_id"])
-                headcount[rid] = headcount.get(rid, 0.0) - float(d["fte"])
+            if not _departure_active(d, ym):
+                continue
+            end = YearMonth(int(d["end_year"]), int(d["end_month"]))
+            if _absorbed_by_actuals(end):
+                continue
+            rid = int(d["role_id"])
+            headcount[rid] = headcount.get(rid, 0.0) - float(d["fte"])
 
     if not promotions.empty:
         for _, p in promotions.iterrows():
             if int(p["promotion_id"]) in excluded_promos:
                 continue
-            if _promotion_active(p, ym):
-                from_rid = int(p["from_role_id"])
-                to_rid = int(p["to_role_id"])
-                fte = float(p["fte"])
-                headcount[from_rid] = headcount.get(from_rid, 0.0) - fte
-                headcount[to_rid] = headcount.get(to_rid, 0.0) + fte
-                eff = YearMonth(int(p["effective_year"]), int(p["effective_month"]))
-                ramping_per_role.setdefault(to_rid, []).append((fte, _months_since(eff, ym)))
+            if not _promotion_active(p, ym):
+                continue
+            eff = YearMonth(int(p["effective_year"]), int(p["effective_month"]))
+            if _absorbed_by_actuals(eff):
+                continue
+            from_rid = int(p["from_role_id"])
+            to_rid = int(p["to_role_id"])
+            fte = float(p["fte"])
+            headcount[from_rid] = headcount.get(from_rid, 0.0) - fte
+            headcount[to_rid] = headcount.get(to_rid, 0.0) + fte
+            ramping_per_role.setdefault(to_rid, []).append((fte, _months_since(eff, ym)))
 
     # --- Step 4: extra hires from What-If overrides ---
     for h in (overrides.extra_hires or []):
@@ -448,6 +542,10 @@ def compute_utilization(
 
     demand_factor, _ = compute_demand_factor(actuals_hours, budget_hours, today)
 
+    # Carry-forward state: precomputed once so per-month calls don't redo it
+    carry_forward = bool(repo.get_setting("auto_carry_forward_actuals", False))
+    cf_state = compute_carry_forward_state(actuals_hc, today) if carry_forward else (None, {})
+
     out_rows: list[dict] = []
     for ym in horizon(start, n_months):
         # Resolve headcount + productive FTE per role
@@ -460,6 +558,8 @@ def compute_utilization(
             promotions=promotions,
             overrides=overrides,
             today=today,
+            carry_forward=carry_forward,
+            carry_forward_state=cf_state,
         )
 
         # Aggregate to pools

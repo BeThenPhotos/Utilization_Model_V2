@@ -115,6 +115,25 @@ def render() -> None:
             f"{n} months of actuals). Forecast months are scaled accordingly."
         )
 
+    # ---- Auto carry-forward banner -------------------------------------------
+    if bool(repo.get_setting("auto_carry_forward_actuals", False)):
+        cf_period, cf_per_role = engine.compute_carry_forward_state(
+            repo.list_actuals_headcount(),
+        )
+        if cf_period is not None:
+            st.info(
+                f"**Auto carry-forward is ON.** Forecast months use the "
+                f"{cf_period.label()} actuals headcount as their baseline "
+                f"(covers {len(cf_per_role)} roles). Hires / departures / "
+                f"promotions on or before {cf_period.label()} are skipped to "
+                f"avoid double-counting. Toggle in Settings -> Forecast Baseline."
+            )
+        else:
+            st.caption(
+                "Auto carry-forward is enabled but no completed-month actuals "
+                "exist yet -- forecast falls back to budget headcount."
+            )
+
     # ---- Detail table + headcount area chart ---------------------------------
     with st.expander("Headcount over time"):
         st.plotly_chart(headcount_chart(df), use_container_width=True)

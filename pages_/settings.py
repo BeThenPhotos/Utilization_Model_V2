@@ -110,6 +110,35 @@ def _hours_thresholds_section() -> None:
         st.rerun()
 
 
+def _carry_forward_section() -> None:
+    st.subheader("Forecast Baseline")
+    st.caption(
+        "By default, forecast months use the **budget headcount** as their "
+        "starting point, and any persisted hires / departures / promotions "
+        "are layered on top. Enabling auto carry-forward switches the "
+        "baseline to the **most recent completed month's actuals headcount** "
+        "instead -- so headcount changes captured in actuals (e.g. an "
+        "unplanned hire) automatically persist into all future months without "
+        "you having to also add a Hires entry. Past events that are already "
+        "absorbed in the actuals number are skipped to avoid double-counting."
+    )
+    current = bool(repo.get_setting("auto_carry_forward_actuals", False))
+    new_value = st.toggle(
+        "Auto carry-forward actuals headcount into the forecast",
+        value=current,
+        key="auto_carry_toggle",
+        help=(
+            "Off (default): forecast = budget + planned hires/departures/promotions. "
+            "On: forecast = latest actuals headcount + hires/departures/promotions "
+            "scheduled AFTER the latest actuals month."
+        ),
+    )
+    if new_value != current:
+        repo.set_setting("auto_carry_forward_actuals", new_value)
+        st.success(f"Auto carry-forward {'enabled' if new_value else 'disabled'}.")
+        st.rerun()
+
+
 def _horizon_section() -> None:
     st.subheader("Forecast Horizon")
     c1, c2, c3 = st.columns(3)
@@ -164,6 +193,8 @@ def render() -> None:
     _ramp_curve_section()
     st.divider()
     _hours_thresholds_section()
+    st.divider()
+    _carry_forward_section()
     st.divider()
     _horizon_section()
     st.divider()
