@@ -14,9 +14,20 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-# Database file lives next to the app, in data/utilization.db
-DB_DIR = Path(__file__).resolve().parent.parent / "data"
-DB_PATH = DB_DIR / "utilization.db"
+# Database file lives next to the app at data/utilization.db by default.
+# In a hosted environment (e.g. Railway with a mounted volume) set the
+# UTILIZATION_DB_PATH env var to point at a path inside the persistent
+# volume, e.g. /data/utilization.db. The parent directory is created on
+# first use.
+def _resolve_db_path() -> Path:
+    override = os.environ.get("UTILIZATION_DB_PATH")
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent.parent / "data" / "utilization.db"
+
+
+DB_PATH = _resolve_db_path()
+DB_DIR = DB_PATH.parent
 
 
 # ---------------------------------------------------------------------------

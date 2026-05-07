@@ -66,6 +66,56 @@ SQLite, single file at `data/utilization.db`. The schema is defined in
 `db/schema.py`. To start over from a clean state, use the
 "Reset to sample data" button in Settings.
 
+In a hosted environment (e.g. Railway with a mounted Volume) override
+the path with the `UTILIZATION_DB_PATH` env var, e.g.
+`/data/utilization.db`. The parent directory is created automatically
+on first use.
+
+## Deploy to Railway
+
+This repo is Railway-ready. Steps:
+
+1. **Create the project**
+   - Push this repo to GitHub (or wherever Railway can pull from).
+   - In Railway: New Project -> Deploy from GitHub repo -> select this repo.
+   - Railway's Nixpacks builder auto-detects `requirements.txt` + `runtime.txt`
+     and uses the `Procfile` to start the app.
+
+2. **Mount a Volume for the SQLite database**
+   - Without a Volume, the database file is wiped on every redeploy.
+   - In the service's settings: Volumes -> New Volume -> mount path `/data`.
+   - Add an env var: `UTILIZATION_DB_PATH=/data/utilization.db`.
+
+3. **Set the access password**
+   - Add an env var: `APP_PASSWORD=<some-strong-shared-password>`.
+   - Without this, the URL is publicly accessible to anyone who guesses it.
+   - The gate is a single shared password (suitable for a small team). For
+     per-user accounts and audit trails, swap in `streamlit-authenticator`
+     or front the service with Cloudflare Access / similar SSO.
+
+4. **First-run seeding**
+   - On first start the database is empty -> the seeder runs.
+   - Because `samples/*.xlsx` is gitignored, the workbook seeder is skipped
+     and the synthetic ~25-FTE sample data loads instead. That's appropriate
+     for a deployment -- no real personnel data ships in the repo.
+   - Once the app is up, go to Settings -> Reset to sample data, then upload
+     your real Personnel Workbook via Budget & Forecast -> Personnel Workbook
+     to seed your actual baseline.
+
+5. **Verify**
+   - Open the Railway-provided URL.
+   - Sign in with the password.
+   - Confirm the Dashboard renders, then check `data/utilization.db` survives
+     a redeploy by hitting "Save split" or similar and rebuilding the service.
+
+### Environment variables summary
+
+| Var | Required | Default | Purpose |
+|---|---|---|---|
+| `PORT` | provided by Railway | -- | HTTP port to bind |
+| `UTILIZATION_DB_PATH` | recommended | `data/utilization.db` | Path to SQLite file (set to `/data/utilization.db` when using a Volume) |
+| `APP_PASSWORD` | recommended | (no auth) | Shared password gate. Unset = open access |
+
 ## Project structure
 
 ```

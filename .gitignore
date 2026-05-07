@@ -2,10 +2,13 @@ __pycache__/
 *.pyc
 .venv/
 data/utilization.db
-.streamlit/
+
+# Streamlit local secrets only -- the public config.toml is committed
+.streamlit/secrets.toml
+
 .DS_Store
 
-# Real personnel data — keep local, do not commit
+# Real personnel data -- keep local, do not commit
 samples/*.xlsx
 samples/*.xls
 samples/*.xlsm

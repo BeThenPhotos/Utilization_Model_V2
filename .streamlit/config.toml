@@ -1,0 +1,23 @@
+# Streamlit production config (committed to the repo, picked up by Railway).
+# Local secrets / API keys go in .streamlit/secrets.toml which is gitignored.
+
+[server]
+# Don't try to open a browser tab when launched via `streamlit run`.
+headless = true
+# Allow large CSV / XLSX uploads (in megabytes).
+maxUploadSize = 25
+# Disable CORS / XSRF protection -- Railway terminates TLS in front of us
+# and the same-origin requirement breaks if these are on with a proxy.
+enableCORS = false
+enableXsrfProtection = false
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+# Subtle theme polish; safe defaults for both light and dark.
+base = "light"
+primaryColor = "#1976D2"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F6FA"
+textColor = "#1F2933"
