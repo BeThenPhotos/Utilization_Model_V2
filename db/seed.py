@@ -2,12 +2,17 @@
 
 Runs once on first launch (when the roles table is empty). Two paths:
 
-1. If ``samples/GTA HAZ 2026 Staff Budget Utilization.xlsx`` (or any
-   ``.xlsx`` in ``samples/``) is present, the seeder parses it via
+1. If ``samples/*.xlsx`` is present, the seeder parses it via
    ``services.personnel_importer`` and uses it as the initial budget.
-   Roles + settings are written, then the workbook is applied.
-2. Otherwise the seeder falls back to a fictional ~25-FTE team with
-   12 months of synthetic budget and two months of synthetic actuals.
+   Roles + settings are written, then the workbook is applied. Used
+   for local dev with real data.
+2. Otherwise the seeder falls back to a fictional ~41-FTE team with
+   12 months of synthetic budget and four months of synthetic actuals
+   that include enough variance to exercise every feature out of the
+   box: rolling demand factor (active after 3 completed actuals
+   months), suggested pool billable splits (per-role billable hours
+   captured), and auto carry-forward (one role's April actuals
+   diverges from budget so the toggle has something visible to do).
 
 Either way the dashboard renders meaningfully on first open.
 """
@@ -55,34 +60,131 @@ ROLES: list[tuple[str, str, float, str | None, float | None, float]] = [
 ]
 
 
-# Sample monthly headcount per role for the seed year. ~25 FTE total.
-SEED_HEADCOUNT: dict[str, float] = {
+# Baseline monthly headcount per role. Constant across all months;
+# events (hires/departures/promotions) are layered on top by the engine.
+# Total: 41 FTE -- realistic mid-size engineering consulting team.
+SEED_BASELINE_HEADCOUNT: dict[str, float] = {
     "Director":                    1.0,
-    "Operations Manager":          1.0,
-    "Team Leader":                 2.0,
-    "Senior Project Manager":      2.0,
-    "Project Manager":             3.0,
-    "Project Coordinator":         2.0,
-    "Senior Project Technologist": 3.0,
-    "Project Technologist":        8.0,
-    "AutoCAD Tech":                1.0,
-    "Admin / Support":             2.0,
+    "Operations Manager":          2.0,
+    "Senior Client Manager":       1.0,
+    "Team Leader":                 3.0,
+    "Senior Project Manager":      3.0,
+    "Project Manager":             5.0,
+    "Project Coordinator":         7.0,
+    "Senior Project Technologist": 2.0,
+    "Project Technologist":       12.0,
+    "AutoCAD Tech":                2.0,
+    "Admin / Support":             3.0,
+}
+# Total = 41 FTE
+
+# Monthly billable budget with mild seasonality (winter dip, late-spring
+# and summer peak). Roughly comparable to what a 41-FTE team of this
+# composition would target.
+SEED_BUDGET_BILLABLES: list[float] = [
+    4000, 3900, 4100,   # Jan-Mar  (slow start of year)
+    4200, 4400, 4600,   # Apr-Jun  (ramping into busy season)
+    4800, 4700, 4500,   # Jul-Sep  (peak)
+    4300, 4000, 3500,   # Oct-Dec  (winding down, Dec dip)
+]
+
+# Four months of actuals (Jan-Apr) consistently above budget so the
+# rolling 3-month demand factor activates with a visible value (~1.05x).
+SEED_ACTUALS_BILLABLES: list[tuple[int, float]] = [
+    (1, 4138),  # Jan: ~+3.5% over budget
+    (2, 4027),  # Feb: ~+3.3%
+    (3, 4347),  # Mar: ~+6.0%
+    (4, 4492),  # Apr: ~+6.9%
+]
+# Demand factor (last 3 months: Feb/Mar/Apr) =
+#   mean(4027/3900, 4347/4100, 4492/4200) = ~1.054x
+
+# Mid-year hires / arrivals -- spread across the year so the headcount
+# chart shows movement and the hiring-signal panel has something to
+# point at.
+SEED_HIRES: list[tuple[str, int, float, str, bool, str]] = [
+    # (role_name, start_month, fte, name, is_planned, notes)
+    ("Project Coordinator",  2, 1.0, "Planned PC arrival",       True,
+     "Seasonal capacity for spring fieldwork"),
+    ("Project Technologist", 4, 1.0, "Planned Project Tech",     True,
+     "Backfill for projected workload growth"),
+    ("Team Leader",          5, 1.0, "Internal transfer",        False,
+     "Existing employee transitioning to team-lead role"),
+    ("Project Manager",      7, 1.0, "Planned PM hire",          True,
+     "Mid-year capacity for new client engagements"),
+]
+
+# Per-month per-role headcount overrides for actuals. Most months mirror
+# the baseline + planned events, but April includes an unplanned extra
+# Project Technologist -- this divergence is what makes the auto
+# carry-forward toggle produce a visible different result. Without an
+# override entry, the actuals headcount for that month/role is computed
+# from baseline + active events.
+SEED_ACTUALS_HEADCOUNT_OVERRIDES: dict[int, dict[str, float]] = {
+    4: {
+        "Project Technologist": 14.0,   # baseline 12 + planned hire 1 + 1 unplanned
+    },
 }
 
-# Mild seasonality for monthly billable budget. Dec dips, Jul-Sep peak.
-SEED_BUDGET_BILLABLES: list[float] = [
-    3300, 3500, 3800,   # Jan-Mar
-    4000, 4200, 4300,   # Apr-Jun
-    4400, 4350, 4200,   # Jul-Sep
-    3900, 3600, 3100,   # Oct-Dec
-]
-
-# Two months of actuals (slightly above budget, to make the demand
-# factor non-trivial once the third month lands).
-SEED_ACTUALS_BILLABLES: list[tuple[int, float]] = [
-    (1, 3450),  # Jan: ~+4.5%
-    (2, 3680),  # Feb: ~+5.1%
-]
+# Per-role per-month billable hours captured in actuals_role_billables.
+# Drives the "Suggested pool billable split" feature on the Settings page.
+# Values chosen so the suggested split lands near Field 52% / PM 30% /
+# Mgmt 9% / Support 9% -- noticeably different from the default split
+# (Field 55 / PM 20 / Mgmt 10 / Support 15) so the suggestion is useful.
+SEED_ACTUALS_ROLE_BILLABLES: dict[int, dict[str, float]] = {
+    1: {  # January
+        "Director":                    26,
+        "Operations Manager":         175,
+        "Senior Client Manager":       28,
+        "Team Leader":                285,
+        "Senior Project Manager":     290,
+        "Project Manager":            380,
+        "Project Coordinator":        770,
+        "Senior Project Technologist":280,
+        "Project Technologist":      1450,
+        "AutoCAD Tech":               210,
+        "Admin / Support":            175,
+    },
+    2: {  # February
+        "Director":                    24,
+        "Operations Manager":         170,
+        "Senior Client Manager":       26,
+        "Team Leader":                275,
+        "Senior Project Manager":     280,
+        "Project Manager":            370,
+        "Project Coordinator":        830,   # Feb PC hire active
+        "Senior Project Technologist":272,
+        "Project Technologist":      1395,
+        "AutoCAD Tech":               205,
+        "Admin / Support":            170,
+    },
+    3: {  # March
+        "Director":                    32,
+        "Operations Manager":         190,
+        "Senior Client Manager":       34,
+        "Team Leader":                305,
+        "Senior Project Manager":     310,
+        "Project Manager":            400,
+        "Project Coordinator":        890,
+        "Senior Project Technologist":292,
+        "Project Technologist":      1500,
+        "AutoCAD Tech":               220,
+        "Admin / Support":            185,
+    },
+    4: {  # April
+        "Director":                    34,
+        "Operations Manager":         200,
+        "Senior Client Manager":       36,
+        "Team Leader":                320,
+        "Senior Project Manager":     320,
+        "Project Manager":            420,
+        "Project Coordinator":        920,
+        "Senior Project Technologist":300,
+        "Project Technologist":      1620,   # Apr 14 techs (12 + planned hire + unplanned)
+        "AutoCAD Tech":               230,
+        "Admin / Support":            195,
+    },
+}
 
 
 # Default settings written on first run.
@@ -141,13 +243,14 @@ def seed_settings(conn) -> None:
 
 
 def seed_budget(conn, name_to_id: dict[str, int]) -> None:
+    """Constant baseline headcount per role for every month + monthly totals."""
     year = _DEFAULT_HORIZON_YEAR
     for month_idx, hours in enumerate(SEED_BUDGET_BILLABLES, start=1):
         conn.execute(
             "INSERT INTO budget_monthly_hours (year, month, total_hours) VALUES (?, ?, ?)",
             (year, month_idx, float(hours)),
         )
-        for role_name, hc in SEED_HEADCOUNT.items():
+        for role_name, hc in SEED_BASELINE_HEADCOUNT.items():
             conn.execute(
                 """
                 INSERT INTO budget_headcount (year, month, role_id, headcount)
@@ -157,15 +260,34 @@ def seed_budget(conn, name_to_id: dict[str, int]) -> None:
             )
 
 
+def _expected_headcount_for_month(month_idx: int) -> dict[str, float]:
+    """Compute the cumulative headcount expected for an actuals month,
+    starting from the baseline and applying any hires that have started by
+    that month. Used to populate actuals_headcount so the engine sees a
+    consistent picture (apart from the deliberate April override).
+    """
+    hc = dict(SEED_BASELINE_HEADCOUNT)
+    for role_name, start_month, fte, _name, _planned, _notes in SEED_HIRES:
+        if month_idx >= start_month:
+            hc[role_name] = hc.get(role_name, 0.0) + float(fte)
+    return hc
+
+
 def seed_actuals(conn, name_to_id: dict[str, int]) -> None:
+    """Four months of actuals with per-role billables and one Apr divergence."""
     year = _DEFAULT_HORIZON_YEAR
     for month_idx, hours in SEED_ACTUALS_BILLABLES:
+        # Monthly total billable hours
         conn.execute(
             "INSERT INTO actuals_monthly_hours (year, month, total_hours) VALUES (?, ?, ?)",
             (year, month_idx, float(hours)),
         )
-        # Actuals headcount = budget headcount for these months (no surprises).
-        for role_name, hc in SEED_HEADCOUNT.items():
+        # Per-role headcount: cumulative from baseline + hires that have
+        # started by this month, then apply any explicit override.
+        hc_for_month = _expected_headcount_for_month(month_idx)
+        for role_name, override in SEED_ACTUALS_HEADCOUNT_OVERRIDES.get(month_idx, {}).items():
+            hc_for_month[role_name] = float(override)
+        for role_name, hc in hc_for_month.items():
             conn.execute(
                 """
                 INSERT INTO actuals_headcount (year, month, role_id, headcount)
@@ -173,23 +295,27 @@ def seed_actuals(conn, name_to_id: dict[str, int]) -> None:
                 """,
                 (year, month_idx, name_to_id[role_name], float(hc)),
             )
+        # Per-role billable hours (drives the Suggested pool split feature)
+        for role_name, billable in SEED_ACTUALS_ROLE_BILLABLES[month_idx].items():
+            conn.execute(
+                """
+                INSERT INTO actuals_role_billables (year, month, role_id, billable_hours)
+                VALUES (?, ?, ?, ?)
+                """,
+                (year, month_idx, name_to_id[role_name], float(billable)),
+            )
 
 
 def seed_planned_hires(conn, name_to_id: dict[str, int]) -> None:
-    """Two planned hires mid-year so the ramp curve has something to chew on."""
+    """Mid-year hires / arrivals defined by SEED_HIRES."""
     year = _DEFAULT_HORIZON_YEAR
-    conn.execute(
-        """INSERT INTO hires (role_id, start_year, start_month, fte, name, is_planned, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (name_to_id["Project Technologist"], year, 4, 1.0, "Planned Project Tech", 1,
-         "Seasonal capacity"),
-    )
-    conn.execute(
-        """INSERT INTO hires (role_id, start_year, start_month, fte, name, is_planned, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (name_to_id["Project Manager"], year, 7, 1.0, "Planned PM", 1,
-         "Backfill for projected workload growth"),
-    )
+    for role_name, start_month, fte, name, is_planned, notes in SEED_HIRES:
+        conn.execute(
+            """INSERT INTO hires (role_id, start_year, start_month, fte, name, is_planned, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (name_to_id[role_name], year, start_month, float(fte), name,
+             1 if is_planned else 0, notes),
+        )
 
 
 def _find_sample_workbook() -> Path | None:
