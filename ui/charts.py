@@ -20,35 +20,50 @@ import plotly.graph_objects as go
 from services.engine import POOL_ORDER
 
 
-# Colors picked for clear contrast on a light background; pool stripes use
-# muted hues so the conditional bar fill stays the eye-catcher.
+# Colorblind-safe palette: pastel blue / green / yellow / violet.
+# Picked to be distinguishable under deuteranopia and protanopia (the
+# common red-green deficiencies) -- no red/green pairing is used to
+# encode meaning.
+#
+# Pool border colors are saturated versions of the same hue family so the
+# legend swatch is recognizable; conditional bar fills use the lighter
+# pastel versions so the fill always reads as "status" not "identity".
+
 POOL_COLORS = {
-    "Support":            "#7B68EE",   # medium slate blue
-    "Field Staff":        "#2E86AB",   # ocean blue
-    "Project Management": "#E07A5F",   # terracotta
-    "Management":         "#3D405B",   # dark slate
+    "Support":            "#7B1FA2",   # deep violet
+    "Field Staff":        "#1976D2",   # deep blue
+    "Project Management": "#F9A825",   # golden yellow
+    "Management":         "#2E7D32",   # deep green
 }
 
-OK_GREEN     = "#2E8B57"
-NEAR_GREEN   = "#8FBC8F"
-TRANSITION   = "#E5C07B"   # warm amber
-OVER_RED     = "#C0392B"
+# Conditional fill = how does this bar compare to its pool's target?
+UNDER_FILL      = "#BBDEFB"   # pastel blue   -- significantly under target
+ON_TARGET_FILL  = "#C8E6C9"   # pastel green  -- on target (within near-band)
+SLIGHT_OVER     = "#FFF59D"   # pastel yellow -- slightly over target
+FAR_OVER_FILL   = "#E1BEE7"   # pastel violet -- significantly over target
 
 
 def _bar_color(util: float, target: float, near_band: float, over_threshold: float) -> str:
-    """Color a single bar based on how it compares to its pool target."""
+    """Color a single bar based on how it compares to its pool target.
+
+    Four-state encoding (no red/green pairing):
+        far under target -> pastel blue
+        on target        -> pastel green
+        slightly over    -> pastel yellow
+        far over target  -> pastel violet
+    """
     if target <= 0:
-        return TRANSITION
+        return SLIGHT_OVER
     over_line = target * over_threshold
     near_line = target * (1.0 + near_band)
     under_line = target * (1.0 - near_band)
     if util >= over_line:
-        return OVER_RED
+        return FAR_OVER_FILL
     if util >= near_line:
-        return TRANSITION
+        return SLIGHT_OVER
     if util >= under_line:
-        return OK_GREEN
-    return NEAR_GREEN
+        return ON_TARGET_FILL
+    return UNDER_FILL
 
 
 def _blended_target(df: pd.DataFrame) -> pd.DataFrame:

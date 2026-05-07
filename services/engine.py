@@ -493,7 +493,14 @@ def compute_utilization(
         for pool in POOL_ORDER:
             productive_hc = productive_pool.get(pool, 0.0)
             displayed_hc = displayed_pool.get(pool, 0.0)
-            available_hrs = productive_hc * std_hrs_per_week * weeks
+            # Standard industry definition: utilization uses displayed (full)
+            # headcount in the denominator. A new hire counts as full FTE in
+            # the available-hours pool from their start month, so utilization
+            # drops fully on hire date even though they haven't ramped up
+            # productively yet. The productive_fte field is retained on the
+            # output frame for informational display but is no longer used
+            # in the math.
+            available_hrs = displayed_hc * std_hrs_per_week * weeks
             allocated_hrs = total_hrs * float(billable_split.get(pool, 0.0))
             util = (allocated_hrs / available_hrs) if available_hrs > 0 else 0.0
             out_rows.append({
