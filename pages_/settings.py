@@ -9,7 +9,7 @@ import streamlit as st
 
 from db.schema import reset_database
 from db.seed import seed_if_empty
-from services import repository as repo
+from services import engine, repository as repo
 from services.dates import MONTH_NAMES
 from services.engine import POOL_ORDER
 
@@ -18,29 +18,76 @@ def _billable_split_section() -> None:
     st.subheader("Pool Billable Split")
     st.caption(
         "Allocates total monthly billable hours across the four pools. "
-        "Must sum to exactly 100%."
+        "Must sum to exactly 100%. Suggested values below each input are "
+        "derived from the per-role billable hours in your actuals -- they "
+        "show what your real mix has been across all imported months. "
+        "Adjust manually or click 'Adopt suggested split' to apply them."
     )
+
     current = repo.get_setting("billable_split", {p: 0.0 for p in POOL_ORDER})
+    suggested, n_months, grand_total = engine.suggested_billable_split_from_actuals()
+
     cols = st.columns(len(POOL_ORDER))
     new_values: dict[str, float] = {}
     for i, pool in enumerate(POOL_ORDER):
         with cols[i]:
+            current_pct = float(current.get(pool, 0.0)) * 100
             v = st.number_input(
                 f"{pool} %",
-                value=float(current.get(pool, 0.0)) * 100,
+                value=current_pct,
                 min_value=0.0, max_value=100.0, step=1.0, format="%.2f",
                 key=f"split_{pool}",
             )
             new_values[pool] = v / 100.0
+            if suggested and pool in suggested:
+                suggested_pct = suggested[pool] * 100
+                delta = suggested_pct - current_pct
+                arrow = "" if abs(delta) < 0.05 else (" ↑" if delta > 0 else " ↓")
+                st.caption(
+                    f"Suggested: **{suggested_pct:.2f}%**{arrow} "
+                    f"({delta:+.2f} pp vs current)"
+                )
+            else:
+                st.caption("Suggested: --")
+
+    if suggested:
+        st.caption(
+            f"Suggestions based on **{n_months}** month{'s' if n_months != 1 else ''} "
+            f"of actuals ({grand_total:,.0f} total billable hrs across all roles). "
+            "Re-evaluated each time actuals are imported."
+        )
+    else:
+        st.caption(
+            "No per-role billable data available yet. Upload a Monthly Workbook "
+            "via Actuals -> Monthly Workbook to enable suggestions."
+        )
+
     total = sum(new_values.values())
     if math.isclose(total, 1.0, abs_tol=1e-4):
         st.success(f"Total: {total * 100:.2f}%  (OK)")
     else:
         st.error(f"Total: {total * 100:.2f}%  (must equal 100% to save)")
-    if st.button("Save split", type="primary", disabled=not math.isclose(total, 1.0, abs_tol=1e-4)):
-        repo.set_setting("billable_split", new_values)
-        st.success("Saved billable split.")
-        st.rerun()
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Save split", type="primary",
+                       disabled=not math.isclose(total, 1.0, abs_tol=1e-4)):
+            repo.set_setting("billable_split", new_values)
+            st.success("Saved billable split.")
+            st.rerun()
+    with c2:
+        if st.button("Adopt suggested split", disabled=not suggested,
+                       help="Replaces the values above with the suggestions and saves."):
+            # Normalize to ensure sum is exactly 1.0 (defends against
+            # floating-point drift from the per-role allocation).
+            sub_total = sum(suggested.values())
+            normalized = {p: (suggested[p] / sub_total) for p in POOL_ORDER}
+            repo.set_setting("billable_split", normalized)
+            st.success(
+                "Adopted suggested split from actuals: "
+                + ", ".join(f"{p} {normalized[p] * 100:.1f}%" for p in POOL_ORDER)
+            )
+            st.rerun()
 
 
 def _ramp_curve_section() -> None:

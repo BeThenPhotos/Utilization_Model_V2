@@ -624,6 +624,52 @@ def compute_utilization(
 
 
 # ---------------------------------------------------------------------------
+# Suggested pool billable split (from per-role actuals)
+# ---------------------------------------------------------------------------
+
+
+def suggested_billable_split_from_actuals() -> tuple[dict[str, float], int, float]:
+    """Derive a pool billable split from the actuals_role_billables table.
+
+    Per-role billable hours are summed across every month of actuals
+    we have, then allocated to pools using the same primary/secondary
+    share rules used elsewhere (Project Coordinators contribute 50/50
+    to PM/Field, Team Leaders 50/50 to Mgmt/PM, etc.).
+
+    Returns:
+        (pool -> fractional split (0..1), n_months_used, total_billable_hours)
+        ({}, 0, 0.0) if the actuals_role_billables table is empty.
+    """
+    bills = repo.list_actuals_role_billables()
+    if bills.empty:
+        return {}, 0, 0.0
+
+    roles_df = repo.list_roles().set_index("role_id")
+    pool_totals: dict[str, float] = {p: 0.0 for p in POOL_ORDER}
+    grand_total = 0.0
+
+    for _, r in bills.iterrows():
+        role_id = int(r["role_id"])
+        if role_id not in roles_df.index:
+            continue
+        hours = float(r["billable_hours"])
+        if hours <= 0:
+            continue
+        role_row = roles_df.loc[role_id]
+        for pool, share, _target in role_pool_shares(role_row):
+            if pool in pool_totals:
+                pool_totals[pool] += hours * share
+        grand_total += hours
+
+    if grand_total <= 0:
+        return {}, 0, 0.0
+
+    n_months = int(bills[["year", "month"]].drop_duplicates().shape[0])
+    fractions = {p: (pool_totals[p] / grand_total) for p in POOL_ORDER}
+    return fractions, n_months, grand_total
+
+
+# ---------------------------------------------------------------------------
 # Hiring signal (when does a pool first cross its target?)
 # ---------------------------------------------------------------------------
 
