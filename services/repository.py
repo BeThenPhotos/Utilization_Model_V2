@@ -192,6 +192,47 @@ def delete_actuals_for_month(year: int, month: int) -> None:
             "DELETE FROM actuals_headcount WHERE year = ? AND month = ?",
             (year, month),
         )
+        conn.execute(
+            "DELETE FROM actuals_role_billables WHERE year = ? AND month = ?",
+            (year, month),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Per-role billable hours (captured from monthly actuals workbooks)
+# ---------------------------------------------------------------------------
+
+
+def list_actuals_role_billables() -> pd.DataFrame:
+    with connect() as conn:
+        return pd.read_sql_query(
+            """SELECT arb.year, arb.month, arb.role_id, r.name AS role_name,
+                      arb.billable_hours
+               FROM actuals_role_billables arb
+                 JOIN roles r ON r.role_id = arb.role_id
+               ORDER BY arb.year, arb.month, r.display_order""",
+            conn,
+        )
+
+
+def upsert_actuals_role_billables(year: int, month: int, role_id: int,
+                                    billable_hours: float) -> None:
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO actuals_role_billables (year, month, role_id, billable_hours)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(year, month, role_id) DO UPDATE SET
+                   billable_hours = excluded.billable_hours""",
+            (year, month, role_id, billable_hours),
+        )
+
+
+def delete_actuals_role_billables_for_month(year: int, month: int) -> None:
+    with connect() as conn:
+        conn.execute(
+            "DELETE FROM actuals_role_billables WHERE year = ? AND month = ?",
+            (year, month),
+        )
 
 
 # ---------------------------------------------------------------------------

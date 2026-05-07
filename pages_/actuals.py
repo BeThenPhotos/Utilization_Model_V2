@@ -5,7 +5,12 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from services import engine, importers, repository as repo
+from services import (
+    actuals_workbook_importer,
+    engine,
+    importers,
+    repository as repo,
+)
 from services.dates import MONTH_NAMES
 
 
@@ -64,6 +69,179 @@ def _hc_editor() -> None:
     st.dataframe(display, use_container_width=True, hide_index=True)
 
 
+def _monthly_workbook_section() -> None:
+    """Upload a single-month actuals workbook (e.g. 'HAZ April 2026.xlsx').
+
+    Format expected:
+        Job Title | Avg FTE's | Billable Hrs | Promo | Total Hours |
+        Standard Hrs | Util % (Std.) | Util % (Total) | Util % (Avl) | Target %
+    Plus a 'Total' footer row.
+    """
+    st.markdown(
+        "Upload one month's timesheet export (e.g. `HAZ April 2026.xlsx`). "
+        "The importer captures **per-role headcount, per-role billable hours, "
+        "and the monthly total**. Promo hours and pre-computed util %s are ignored "
+        "(utilization is recomputed by the engine)."
+    )
+    st.caption(
+        "**Apply replaces all actuals for the imported month**: total hours, per-role "
+        "headcount, and per-role billable hours for that month are wiped and rewritten. "
+        "Other months and budget data are untouched."
+    )
+
+    up = st.file_uploader(
+        "Monthly actuals workbook (.xlsx)", type=["xlsx", "xls", "xlsm"],
+        key="upl_actuals_wb",
+    )
+    if up is None:
+        st.caption("Choose a workbook to begin.")
+        return
+
+    cache_key = f"_awb_parsed::{up.name}::{up.size}"
+    if cache_key not in st.session_state:
+        try:
+            st.session_state[cache_key] = actuals_workbook_importer.parse_workbook(
+                up, filename=up.name,
+            )
+        except Exception as exc:
+            st.error(f"Could not parse workbook: {exc}")
+            return
+    parsed = st.session_state[cache_key]
+
+    # ---- Period detection / override ------------------------------------
+    st.subheader("Period")
+    c1, c2 = st.columns(2)
+    with c1:
+        default_year = parsed.detected_year or 2026
+        year = st.number_input(
+            "Year", value=default_year, min_value=2000, max_value=2100,
+            step=1, format="%d", key=f"awb_year_{up.name}",
+        )
+    with c2:
+        default_month = parsed.detected_month or 1
+        month = st.selectbox(
+            "Month", options=list(range(1, 13)),
+            format_func=lambda m: MONTH_NAMES[m - 1],
+            index=default_month - 1, key=f"awb_month_{up.name}",
+        )
+    if parsed.detected_year and parsed.detected_month:
+        st.caption(
+            f"Detected from filename: **{MONTH_NAMES[parsed.detected_month - 1]} "
+            f"{parsed.detected_year}** (override above if wrong)."
+        )
+    else:
+        st.warning(
+            "Could not detect month/year from filename -- please confirm above."
+        )
+
+    for w in parsed.warnings:
+        st.warning(w)
+
+    # ---- File summary ---------------------------------------------------
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Total billable hrs", f"{parsed.total_billable_hrs:,.1f}")
+    c2.metric("Total Avg FTE", f"{parsed.total_avg_fte:.1f}")
+    c3.metric("Role rows", len(parsed.role_rows))
+
+    # ---- Mapping table --------------------------------------------------
+    st.subheader("Map source titles to schema roles")
+    roles = repo.list_roles()
+    role_options = ["(skip)"] + roles["name"].tolist()
+
+    suggested = actuals_workbook_importer.suggest_mappings(parsed)
+    map_state_key = f"_awb_mappings::{up.name}::{up.size}"
+    if map_state_key not in st.session_state:
+        st.session_state[map_state_key] = dict(suggested)
+    current_mappings: dict[str, str | None] = st.session_state[map_state_key]
+
+    map_rows = []
+    for r in parsed.role_rows:
+        map_rows.append({
+            "Source title":   r.title,
+            "Avg FTE":        r.avg_fte,
+            "Billable hrs":   r.billable_hrs,
+            "Map to schema role": current_mappings.get(r.title) or "(skip)",
+        })
+    map_df = pd.DataFrame(map_rows)
+    edited = st.data_editor(
+        map_df, key=f"awb_map_editor_{up.name}", num_rows="fixed",
+        use_container_width=True,
+        column_config={
+            "Source title":   st.column_config.TextColumn(disabled=True),
+            "Avg FTE":        st.column_config.NumberColumn(disabled=True, format="%.2f"),
+            "Billable hrs":   st.column_config.NumberColumn(disabled=True, format="%.1f"),
+            "Map to schema role": st.column_config.SelectboxColumn(options=role_options),
+        },
+    )
+    for _, r in edited.iterrows():
+        choice = r["Map to schema role"]
+        current_mappings[r["Source title"]] = None if choice == "(skip)" else choice
+
+    unmapped = [t for t, v in current_mappings.items() if not v]
+    if unmapped:
+        st.info("Skipped titles will be excluded: " + ", ".join(unmapped))
+
+    # ---- Preview --------------------------------------------------------
+    st.subheader("Preview vs. budget")
+    budget_hc = repo.list_budget_headcount()
+    budget_hc = budget_hc[(budget_hc["year"] == int(year))
+                          & (budget_hc["month"] == int(month))]
+    role_lookup = repo.role_id_by_name()
+
+    preview_rows = []
+    for r in parsed.role_rows:
+        target = current_mappings.get(r.title)
+        if not target:
+            continue
+        rid = role_lookup.get(target)
+        budgeted = float(
+            budget_hc[budget_hc["role_id"] == rid]["headcount"].sum()
+        ) if rid is not None else 0.0
+        delta = r.avg_fte - budgeted
+        preview_rows.append({
+            "Schema role": target,
+            "Actual FTE": r.avg_fte,
+            "Budget FTE": budgeted,
+            "Delta": delta,
+            "Billable hrs": r.billable_hrs,
+        })
+    if preview_rows:
+        st.dataframe(pd.DataFrame(preview_rows), use_container_width=True,
+                       hide_index=True)
+    else:
+        st.caption("No mapped roles to preview.")
+
+    # ---- Apply ----------------------------------------------------------
+    st.divider()
+    period_label = f"{MONTH_NAMES[int(month) - 1]} {int(year)}"
+    st.warning(
+        f"Clicking Apply will REPLACE all actuals for **{period_label}** "
+        f"(total billable hrs, per-role headcount, per-role billable hrs). "
+        f"Type CONFIRM to enable."
+    )
+    confirm = st.text_input("Type CONFIRM to enable Apply",
+                              key=f"awb_confirm_{up.name}")
+    if st.button("Apply import", type="primary",
+                   disabled=(confirm != "CONFIRM"),
+                   key=f"awb_apply_{up.name}"):
+        try:
+            result = actuals_workbook_importer.apply_import(
+                parsed, current_mappings, int(year), int(month),
+            )
+        except Exception as exc:
+            st.error(f"Import failed: {exc}")
+            return
+        st.success(
+            f"Imported {period_label}: total {result.total_hours_written:,.1f} hrs, "
+            f"{result.rows_written_headcount} headcount rows, "
+            f"{result.rows_written_role_billables} per-role billable rows."
+        )
+        if result.skipped_titles:
+            st.info("Skipped titles: " + ", ".join(result.skipped_titles))
+        st.session_state.pop(cache_key, None)
+        st.session_state.pop(map_state_key, None)
+
+
 def _delete_month() -> None:
     df = repo.list_actuals_hours()
     if df.empty:
@@ -102,8 +280,8 @@ def render() -> None:
             f"with matching budgets to activate. Currently have {n_used}."
         )
 
-    tab_summary, tab_add, tab_hc, tab_import, tab_delete = st.tabs([
-        "Summary", "Add Hours", "Headcount", "Import", "Delete",
+    tab_summary, tab_workbook, tab_add, tab_hc, tab_import, tab_delete = st.tabs([
+        "Summary", "Monthly Workbook", "Add Hours", "Headcount", "Import (CSV)", "Delete",
     ])
 
     with tab_summary:
@@ -128,6 +306,9 @@ def render() -> None:
                 "total_hours_budget": "Budget hrs",
             })
             st.dataframe(display, use_container_width=True, hide_index=True)
+
+    with tab_workbook:
+        _monthly_workbook_section()
 
     with tab_add:
         _add_actuals_form()

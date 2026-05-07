@@ -103,6 +103,18 @@ CREATE TABLE IF NOT EXISTS actuals_headcount (
     PRIMARY KEY (year, month, role_id)
 );
 
+-- Per-role billable hours captured from monthly actuals workbooks. Used
+-- for derived analyses (auto-suggested pool billable splits, per-role
+-- utilization drilldown, mix-shift charts). Optional -- the engine still
+-- works if this table is empty.
+CREATE TABLE IF NOT EXISTS actuals_role_billables (
+    year           INTEGER NOT NULL,
+    month          INTEGER NOT NULL,
+    role_id        INTEGER NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
+    billable_hours REAL NOT NULL,
+    PRIMARY KEY (year, month, role_id)
+);
+
 CREATE TABLE IF NOT EXISTS hires (
     hire_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     role_id      INTEGER NOT NULL REFERENCES roles(role_id) ON DELETE CASCADE,
