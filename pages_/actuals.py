@@ -8,7 +8,6 @@ import streamlit as st
 from services import (
     actuals_workbook_importer,
     engine,
-    importers,
     repository as repo,
 )
 from services.dates import MONTH_NAMES
@@ -243,16 +242,93 @@ def _monthly_workbook_section() -> None:
 
 
 def _delete_month() -> None:
-    df = repo.list_actuals_hours()
-    if df.empty:
+    """Delete every piece of actuals data for a chosen month: total billable
+    hours, per-role headcount, and per-role billable hours. Used to roll
+    back a bad workbook import or wipe a month before re-uploading.
+    """
+    st.markdown(
+        "Delete all actuals stored for a single month -- total monthly "
+        "hours, per-role headcount, **and** per-role billable hours from "
+        "the Monthly Workbook import. Other months are not affected."
+    )
+
+    hours_df = repo.list_actuals_hours()
+    hc_df = repo.list_actuals_headcount()
+    bill_df = repo.list_actuals_role_billables()
+
+    # Union of (year, month) across all three actuals tables
+    months: set[tuple[int, int]] = set()
+    for df in (hours_df, hc_df, bill_df):
+        if df is None or df.empty:
+            continue
+        for _, r in df[["year", "month"]].drop_duplicates().iterrows():
+            months.add((int(r["year"]), int(r["month"])))
+
+    if not months:
+        st.caption("No actuals data stored.")
         return
-    options = [f"{int(r['year'])}-{int(r['month']):02d}" for _, r in df.iterrows()]
-    chosen = st.selectbox("Choose a month to delete its actuals",
-                            options=["(none)"] + options)
-    if chosen != "(none)" and st.button("Delete this month's actuals", type="secondary"):
-        y, m = chosen.split("-")
+
+    # Per-month summary so the user can see what they're about to delete
+    summary_rows = []
+    for y, m in sorted(months):
+        total_hrs = float(
+            hours_df[(hours_df["year"] == y) & (hours_df["month"] == m)]
+            ["total_hours"].sum()
+        ) if not hours_df.empty else 0.0
+        n_hc = int(((hc_df["year"] == y) & (hc_df["month"] == m)).sum()) \
+            if not hc_df.empty else 0
+        n_bill = int(((bill_df["year"] == y) & (bill_df["month"] == m)).sum()) \
+            if not bill_df.empty else 0
+        summary_rows.append({
+            "Month": f"{MONTH_NAMES[m - 1]} {y}",
+            "Total billable hrs": total_hrs,
+            "Headcount rows": n_hc,
+            "Per-role billable rows": n_bill,
+            "_key": f"{y}-{m:02d}",
+        })
+    summary_df = pd.DataFrame(summary_rows)
+    st.dataframe(
+        summary_df.drop(columns=["_key"]),
+        use_container_width=True, hide_index=True,
+        column_config={
+            "Total billable hrs": st.column_config.NumberColumn(format="%.1f"),
+        },
+    )
+
+    chosen = st.selectbox(
+        "Select a month to delete",
+        options=["(none)"] + summary_df["_key"].tolist(),
+        format_func=lambda v: (
+            "Choose..." if v == "(none)"
+            else f"{MONTH_NAMES[int(v.split('-')[1]) - 1]} {v.split('-')[0]}"
+        ),
+        key="del_month_select",
+    )
+    if chosen == "(none)":
+        return
+
+    y, m = chosen.split("-")
+    period_label = f"{MONTH_NAMES[int(m) - 1]} {y}"
+    chosen_row = summary_df[summary_df["_key"] == chosen].iloc[0]
+
+    st.warning(
+        f"This will permanently delete actuals for **{period_label}**: "
+        f"{chosen_row['Total billable hrs']:,.1f} total hrs, "
+        f"{int(chosen_row['Headcount rows'])} headcount rows, "
+        f"{int(chosen_row['Per-role billable rows'])} per-role billable rows."
+    )
+    confirm = st.text_input(
+        "Type DELETE to enable",
+        key=f"del_confirm_{chosen}",
+    )
+    if st.button(
+        "Delete this month's actuals",
+        type="secondary",
+        disabled=(confirm != "DELETE"),
+        key=f"del_btn_{chosen}",
+    ):
         repo.delete_actuals_for_month(int(y), int(m))
-        st.success(f"Deleted actuals for {chosen}.")
+        st.success(f"Deleted actuals for {period_label}.")
         st.rerun()
 
 
@@ -280,8 +356,8 @@ def render() -> None:
             f"with matching budgets to activate. Currently have {n_used}."
         )
 
-    tab_summary, tab_workbook, tab_add, tab_hc, tab_import, tab_delete = st.tabs([
-        "Summary", "Monthly Workbook", "Add Hours", "Headcount", "Import (CSV)", "Delete",
+    tab_summary, tab_workbook, tab_add, tab_hc, tab_delete = st.tabs([
+        "Summary", "Monthly Workbook", "Add Hours", "Headcount", "Delete",
     ])
 
     with tab_summary:
@@ -315,31 +391,6 @@ def render() -> None:
 
     with tab_hc:
         _hc_editor()
-
-    with tab_import:
-        c1, c2 = st.columns(2)
-        with c1:
-            up1 = st.file_uploader(
-                "Monthly actual hours (CSV / XLSX)", type=["csv", "xlsx", "xls"],
-                key="upl_actual_hours",
-            )
-            if up1 and st.button("Import actual hours"):
-                result = importers.import_monthly_hours(up1, kind="actuals")
-                st.success(f"Imported {result.rows_imported} rows.")
-                for w in result.warnings[:10]:
-                    st.warning(w)
-        with c2:
-            up2 = st.file_uploader(
-                "Actual headcount by role (CSV / XLSX)", type=["csv", "xlsx", "xls"],
-                key="upl_actual_hc",
-            )
-            if up2 and st.button("Import actual headcount"):
-                result = importers.import_headcount(up2, kind="actuals")
-                st.success(f"Imported {result.rows_imported} rows.")
-                for w in result.warnings[:10]:
-                    st.warning(w)
-                if result.unknown_roles:
-                    st.error("Unknown roles: " + ", ".join(result.unknown_roles))
 
     with tab_delete:
         _delete_month()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from services import importers, personnel_importer, repository as repo
+from services import personnel_importer, repository as repo
 from services.dates import MONTH_NAMES
 
 
@@ -256,8 +256,8 @@ def render() -> None:
     horizon_year = int(repo.get_setting("horizon_start_year"))
     year = st.number_input("Year", value=horizon_year, step=1, format="%d")
 
-    tab_hours, tab_hc, tab_personnel, tab_import = st.tabs([
-        "Monthly Hours", "Headcount by Role", "Personnel Workbook", "Import / Export",
+    tab_hours, tab_hc, tab_personnel = st.tabs([
+        "Monthly Hours", "Headcount by Role", "Personnel Workbook",
     ])
 
     with tab_hours:
@@ -274,43 +274,4 @@ def render() -> None:
     with tab_personnel:
         _personnel_workbook_section()
 
-    with tab_import:
-        st.markdown("**Import**")
-        c1, c2 = st.columns(2)
-        with c1:
-            up1 = st.file_uploader(
-                "Monthly hours (CSV / XLSX)", type=["csv", "xlsx", "xls"],
-                key="upl_budget_hours",
-            )
-            if up1 and st.button("Import budget hours"):
-                result = importers.import_monthly_hours(up1, kind="budget")
-                st.success(f"Imported {result.rows_imported} rows.")
-                for w in result.warnings[:10]:
-                    st.warning(w)
-        with c2:
-            up2 = st.file_uploader(
-                "Headcount by role (CSV / XLSX)", type=["csv", "xlsx", "xls"],
-                key="upl_budget_hc",
-            )
-            if up2 and st.button("Import budget headcount"):
-                result = importers.import_headcount(up2, kind="budget")
-                st.success(f"Imported {result.rows_imported} rows.")
-                for w in result.warnings[:10]:
-                    st.warning(w)
-                if result.unknown_roles:
-                    st.error("Unknown roles: " + ", ".join(result.unknown_roles))
 
-        st.markdown("**Templates**")
-        c3, c4 = st.columns(2)
-        with c3:
-            st.download_button(
-                "Download monthly-hours template",
-                data=importers.export_monthly_hours_template(),
-                file_name="budget_hours_template.csv", mime="text/csv",
-            )
-        with c4:
-            st.download_button(
-                "Download headcount template",
-                data=importers.export_headcount_template(),
-                file_name="budget_headcount_template.csv", mime="text/csv",
-            )
